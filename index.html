@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>重心與縱向穩定 CG &amp; Stability Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#10131c;color:#e9ecf5}
+header{padding:20px 16px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:1.55rem}.sub{color:#a3adc2;margin-top:6px;line-height:1.6}
+main{max-width:1100px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+.card{background:#181d2b;border:1px solid #2b3348;border-radius:14px;padding:16px}
+.grid{display:grid;gap:14px}@media(min-width:860px){.grid{grid-template-columns:330px 1fr}}
+label{display:block;font-size:.9rem;color:#c8d0e2;margin:12px 0 4px}label b{float:right;color:#fbbf24}
+input[type=range]{width:100%;accent-color:#f59e0b}canvas{width:100%;height:auto;background:#0b0e16;border-radius:10px;display:block}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-top:12px}
+.stat{background:#0e1220;border-radius:10px;padding:10px}.stat small{color:#8b96b0;display:block}.stat strong{font-size:1.1rem;color:#fde68a}
+.good{color:#4ade80}.warn{color:#fbbf24}.bad{color:#f87171}#verdict{line-height:1.7}
+footer{max-width:1100px;margin:auto;padding:0 16px 30px;color:#8b96b0;font-size:.85rem;line-height:1.7}
+code{color:#fbbf24}table{width:100%;border-collapse:collapse;font-size:.92rem}td,th{padding:7px;border-bottom:1px solid #2b3348;text-align:left}
+</style>
+</head>
+<body>
+<header>
+<h1>⚖️ 重心與縱向穩定 <span style="color:#fbbf24">CG &amp; Stability Lab</span></h1>
+<p class="sub">中性點（neutral point）、靜穩定裕度（static margin）、配平升降舵隨重心位置的變化，以及短週期（short-period）與長週期浮沉（phugoid）模態的特徵值。重心越靠後，飛機越靈敏、配平阻力越小——但越過中性點，縱向靜穩定就由正轉負。</p>
+</header>
+<main>
+<div class="grid">
+<section class="card">
+<h2>飛機參數</h2>
+<label>重心位置 CG（%MAC） <b id="v-cg"></b></label><input id="cg" type="range" min="5" max="60" step="1" value="25">
+<label>尾翼容積係數 V<sub>H</sub> <b id="v-vh"></b></label><input id="vh" type="range" min="0.15" max="0.9" step="0.05" value="0.45">
+<label>飛行速度 <b id="v-vel"></b></label><input id="vel" type="range" min="30" max="120" step="5" value="60">
+<label>配平升力係數 C<sub>L</sub> <b id="v-cl"></b></label><input id="cl" type="range" min="0.1" max="1.2" step="0.05" value="0.5">
+<label>零升力俯仰力矩 C<sub>m0</sub> <b id="v-cm0"></b></label><input id="cm0" type="range" min="-0.2" max="0.05" step="0.01" value="-0.08">
+<label>升阻比 L/D <b id="v-ld"></b></label><input id="ld" type="range" min="4" max="20" step="1" value="10">
+<p class="sub">固定假設：機翼氣動中心 25%MAC、尾翼／機翼升力斜率比 0.85、下洗梯度 dε/dα = 0.35、尾翼效率 η = 0.9、機身不穩定貢獻 −4%MAC、升降舵效能 C<sub>mδe</sub> = −0.015/°。</p>
+</section>
+<section class="card">
+<h2>C<sub>m</sub>–α 曲線與重心／中性點位置</h2>
+<canvas id="cv" width="720" height="430"></canvas>
+<div class="stats" id="stats"></div>
+<p id="verdict"></p>
+</section>
+</div>
+<section class="card">
+<h2>模態特徵值</h2>
+<table><thead><tr><th>模態</th><th>特徵值 λ (1/s)</th><th>自然頻率 ω<sub>n</sub></th><th>阻尼比 ζ</th><th>週期</th><th>判讀</th></tr></thead>
+<tbody id="modes"></tbody></table>
+<p class="sub">短週期：ω<sub>sp</sub>² ≈ −M<sub>α</sub>（M<sub>α</sub> 由 C<sub>mα</sub>、動壓、慣性矩估算），阻尼來自俯仰阻尼 M<sub>q</sub> 與 Z<sub>α</sub>/V。浮沉模態用 Lanchester 近似 ω<sub>ph</sub> = √2·g/V、ζ<sub>ph</sub> ≈ 1/(√2·L/D)。特徵值實部為負＝衰減，虛部＝振盪頻率。</p>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本網站為非營利教育用途。所有氣動導數、模態近似與配平計算皆為簡化示意／教學模型，不代表任何真實機型，不可作為載重平衡、飛行或設計決策依據；實際重心限制請以該機飛行手冊（AFM/POH）為準。</p>
+</footer>
+<script>
+"use strict";
+function clamp(x,a,b){return Math.max(a,Math.min(b,x));}
+// Neutral point (fraction of MAC). xAcW=wing aero centre, VH=tail volume coeff.
+function neutralPoint(p){
+  p=p||{};
+  var xAcW=p.xAcW==null?0.25:p.xAcW, VH=p.VH==null?0.45:p.VH;
+  var aRatio=p.aRatio==null?0.85:p.aRatio, deps=p.deps==null?0.35:p.deps;
+  var eta=p.eta==null?0.9:p.eta, fus=p.fuselage==null?0.04:p.fuselage;
+  return xAcW+eta*VH*aRatio*(1-deps)-fus;
+}
+// Static margin: positive (CG ahead of NP) = statically stable.
+function staticMargin(xCg,xNp){return xNp-xCg;}
+var A_WING_PER_DEG=0.08, A_WING_PER_RAD=4.58, CM_DELTA_PER_DEG=-0.015;
+function cmAlphaPerDeg(sm){return -A_WING_PER_DEG*sm;}       // negative when stable
+function cmAlphaPerRad(sm){return -A_WING_PER_RAD*sm;}
+function cmAt(alphaDeg,deltaEDeg,sm,cm0){
+  return (cm0==null?-0.08:cm0)+cmAlphaPerDeg(sm)*alphaDeg+CM_DELTA_PER_DEG*(deltaEDeg||0);
+}
+function alphaForCL(cl){return cl/A_WING_PER_DEG;}            // deg, linear lift curve
+// Elevator (deg, + = trailing edge down / nose-down moment) to trim Cm=0.
+function trimElevatorDeg(cl,sm,cm0){
+  var alpha=alphaForCL(cl);
+  return -(((cm0==null?-0.08:cm0))+cmAlphaPerDeg(sm)*alpha)/CM_DELTA_PER_DEG;
+}
+// Eigenvalues of [[a,b],[c,d]] -> [{re,im},{re,im}]
+function eig2x2(a,b,c,d){
+  var tr=a+d, det=a*d-b*c, disc=tr*tr/4-det;
+  if(disc>=0){var s=Math.sqrt(disc);return [{re:tr/2+s,im:0},{re:tr/2-s,im:0}];}
+  var w=Math.sqrt(-disc);return [{re:tr/2,im:w},{re:tr/2,im:-w}];
+}
+function modeFromEig(eigs){
+  var l=eigs[0], wn=Math.sqrt(l.re*l.re+l.im*l.im);
+  return {eigenvalues:eigs,omegaN:wn,zeta:wn>0?-l.re/wn:0,
+    periodSec:Math.abs(l.im)>1e-9?2*Math.PI/Math.abs(l.im):Infinity,
+    stable:eigs.every(function(e){return e.re<0;})};
+}
+// Short-period approx. Aircraft preset: S=16 m2, c=1.6 m, Iyy=2500 kg m2, rho=1.225.
+function shortPeriod(p){
+  p=p||{};var V=p.V==null?60:p.V, sm=p.staticMargin==null?0.1:p.staticMargin;
+  var rho=1.225,S=16,c=1.6,Iyy=2500,q=0.5*rho*V*V;
+  var mAlpha=cmAlphaPerRad(sm)*q*S*c/Iyy;          // 1/s^2, negative when stable
+  var mQ=-1.6*(V/60);                              // pitch damping, 1/s (scaled preset)
+  var zAlphaOverV=-0.55*(V/60);                    // 1/s
+  // State [alpha, q]: alpha' = zAlphaOverV*alpha + q ; q' = mAlpha*alpha + mQ*q
+  var eigs=eig2x2(zAlphaOverV,1,mAlpha,mQ);
+  var m=modeFromEig(eigs);m.mAlpha=mAlpha;m.trace=zAlphaOverV+mQ;return m;
+}
+// Phugoid (Lanchester): omega = sqrt(2) g / V, zeta ~ 1/(sqrt(2) L/D).
+function phugoid(p){
+  p=p||{};var V=p.V==null?60:p.V, ld=p.ld==null?10:p.ld, g=9.81;
+  var wn=Math.sqrt(2)*g/V, zeta=1/(Math.sqrt(2)*Math.max(1,ld));
+  var wd=wn*Math.sqrt(Math.max(0,1-zeta*zeta));
+  var m=modeFromEig([{re:-zeta*wn,im:wd},{re:-zeta*wn,im:-wd}]);
+  m.omegaN=wn;m.zeta=zeta;m.periodSec=2*Math.PI/wd;return m;
+}
+function analyse(p){
+  p=p||{};
+  var xNp=neutralPoint(p), xCg=p.xCg==null?0.25:p.xCg, sm=staticMargin(xCg,xNp);
+  var cl=p.cl==null?0.5:p.cl;
+  return {xNp:xNp,xCg:xCg,staticMargin:sm,stable:sm>0,
+    cmAlphaPerDeg:cmAlphaPerDeg(sm),alphaDeg:alphaForCL(cl),
+    trimElevatorDeg:trimElevatorDeg(cl,sm,p.cm0),
+    shortPeriod:shortPeriod({V:p.V,staticMargin:sm}),
+    phugoid:phugoid({V:p.V,ld:p.ld})};
+}
+var state={result:null};
+function $(id){return document.getElementById(id);}
+function params(){return {xCg:+$("cg").value/100,VH:+$("vh").value,V:+$("vel").value,
+  cl:+$("cl").value,cm0:+$("cm0").value,ld:+$("ld").value};}
+function fmtEig(e){return e.re.toFixed(3)+(e.im>=0?" + ":" − ")+Math.abs(e.im).toFixed(3)+"i";}
+function draw(r,p){
+  var cv=$("cv");if(!cv)return;var ctx=null;
+  try{ctx=cv.getContext&&cv.getContext("2d");}catch(e){ctx=null;}
+  if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  // Left: Cm-alpha lines for three CG positions. Right top: MAC bar.
+  var ox=70,oy=H-70,pw=380,ph=H-150;
+  function X(a){return ox+(a+2)/16*pw;} function Y(cm){return oy-(cm+0.25)/0.5*ph;}
+  ctx.strokeStyle="#3b4560";ctx.beginPath();ctx.moveTo(X(-2),Y(0));ctx.lineTo(X(14),Y(0));
+  ctx.moveTo(X(0),Y(-0.25));ctx.lineTo(X(0),Y(0.25));ctx.stroke();
+  ctx.fillStyle="#8b96b0";ctx.font="13px sans-serif";
+  ctx.fillText("α (°) →",X(11),Y(0)+20);ctx.fillText("Cm",X(0)+6,Y(0.24));
+  var cases=[{cg:r.xNp-0.15,col:"#4ade80",lab:"前重心 SM +15%"},
+             {cg:r.xCg,col:"#fbbf24",lab:"目前 CG"},
+             {cg:r.xNp+0.05,col:"#f87171",lab:"中性點之後 SM −5%"}];
+  cases.forEach(function(cs){
+    var sm=staticMargin(cs.cg,r.xNp);
+    ctx.strokeStyle=cs.col;ctx.lineWidth=2.5;ctx.beginPath();
+    [-2,14].forEach(function(a,i){var x=X(a),y=Y(clamp(cmAt(a,0,sm,p.cm0),-0.25,0.25));
+      i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();ctx.lineWidth=1;
+    ctx.fillStyle=cs.col;ctx.fillText(cs.lab,ox+8,44+cases.indexOf(cs)*18);
+  });
+  // trim point marker
+  ctx.fillStyle="#fff";ctx.beginPath();
+  ctx.arc(X(r.alphaDeg),Y(clamp(cmAt(r.alphaDeg,0,r.staticMargin,p.cm0),-0.25,0.25)),5,0,7);ctx.fill();
+  ctx.fillText("配平 α（升降舵歸零前）",X(r.alphaDeg)+8,Y(0)-8);
+  // MAC bar
+  var bx=490,bw=190,by=120;
+  ctx.fillStyle="#e9ecf5";ctx.fillText("平均氣動弦 MAC",bx,by-34);
+  ctx.fillStyle="#2b3348";ctx.fillRect(bx,by,bw,26);
+  ctx.fillStyle="rgba(74,222,128,.35)";ctx.fillRect(bx,by,bw*clamp(r.xNp,0,1),26);
+  function mark(x,col,lab,dy){var px=bx+bw*clamp(x,0,1);ctx.strokeStyle=col;ctx.lineWidth=3;
+    ctx.beginPath();ctx.moveTo(px,by-8);ctx.lineTo(px,by+34);ctx.stroke();ctx.lineWidth=1;
+    ctx.fillStyle=col;ctx.fillText(lab,px-16,by+52+dy);}
+  mark(0.25,"#7dd3fc","AC 25%",0);mark(r.xNp,"#4ade80","NP "+Math.round(r.xNp*100)+"%",18);
+  mark(r.xCg,"#fbbf24","CG "+Math.round(r.xCg*100)+"%",36);
+  ctx.fillStyle="#8b96b0";ctx.fillText("綠色區：CG 在 NP 之前＝靜穩定",bx,by+118);
+  ctx.fillText("斜率 dCm/dα < 0 穩定；> 0 發散",bx,by+140);
+}
+function render(){
+  var p=params(),r=analyse(p);state.result=r;
+  $("v-cg").textContent=Math.round(p.xCg*100)+"%MAC";$("v-vh").textContent=p.VH.toFixed(2);
+  $("v-vel").textContent=p.V+" m/s";$("v-cl").textContent=p.cl.toFixed(2);
+  $("v-cm0").textContent=p.cm0.toFixed(2);$("v-ld").textContent=p.ld;
+  draw(r,p);
+  var cards=[["中性點 NP",(r.xNp*100).toFixed(1)+"%MAC"],
+    ["靜穩定裕度",(r.staticMargin*100).toFixed(1)+"%MAC"],
+    ["C mα",r.cmAlphaPerDeg.toFixed(4)+" /°"],
+    ["配平迎角 α",r.alphaDeg.toFixed(1)+"°"],
+    ["配平升降舵",r.trimElevatorDeg.toFixed(1)+"°"+(r.trimElevatorDeg<0?"（上偏）":"（下偏）")],
+    ["短週期 ωn",r.shortPeriod.omegaN.toFixed(2)+" rad/s"],
+    ["浮沉週期",r.phugoid.periodSec.toFixed(1)+" s"]];
+  $("stats").innerHTML=cards.map(function(c){return '<div class="stat"><small>'+c[0]+"</small><strong>"+c[1]+"</strong></div>";}).join("");
+  var v=$("verdict");
+  if(r.staticMargin>0.05)v.innerHTML='<span class="good"><strong>縱向靜穩定。</strong></span>裕度 '+(r.staticMargin*100).toFixed(1)+'%MAC：迎角受擾增大時產生低頭回復力矩。重心前移會加大裕度，但需要更多升降舵上偏配平（配平阻力上升）。';
+  else if(r.staticMargin>0)v.innerHTML='<span class="warn"><strong>勉強穩定。</strong></span>裕度僅 '+(r.staticMargin*100).toFixed(1)+'%MAC，操縱靈敏、回復力矩微弱，接近中性點。';
+  else v.innerHTML='<span class="bad"><strong>縱向靜不穩定！</strong></span>重心在中性點之後（裕度 '+(r.staticMargin*100).toFixed(1)+'%MAC），迎角擾動會自我放大，短週期模態出現正實部特徵值。';
+  function row(name,m,note){return "<tr><td>"+name+"</td><td>"+m.eigenvalues.map(fmtEig).join("<br>")+
+    "</td><td>"+m.omegaN.toFixed(3)+" rad/s</td><td>"+m.zeta.toFixed(3)+"</td><td>"+
+    (isFinite(m.periodSec)?m.periodSec.toFixed(1)+" s":"—（非振盪）")+"</td><td>"+note+"</td></tr>";}
+  $("modes").innerHTML=
+    row("短週期 Short-period",r.shortPeriod,r.shortPeriod.stable?"衰減振盪":"<span class='bad'>發散</span>")+
+    row("浮沉 Phugoid",r.phugoid,"慢速能量交換，阻尼弱");
+}
+["cg","vh","vel","cl","cm0","ld"].forEach(function(id){$(id).addEventListener("input",render);});
+render();
+window.__app={neutralPoint:neutralPoint,staticMargin:staticMargin,cmAlphaPerDeg:cmAlphaPerDeg,
+  cmAlphaPerRad:cmAlphaPerRad,cmAt:cmAt,alphaForCL:alphaForCL,trimElevatorDeg:trimElevatorDeg,
+  eig2x2:eig2x2,shortPeriod:shortPeriod,phugoid:phugoid,analyse:analyse,state:state,render:render};
+</script>
+</body>
+</html>
